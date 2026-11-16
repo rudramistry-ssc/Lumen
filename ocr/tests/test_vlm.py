@@ -54,10 +54,36 @@ def test_fenced_json_and_unicode(model_answer):
     assert parse_analysis("```json\n" + json.dumps(model_answer, ensure_ascii=False) + "\n```") == model_answer
 
 
+@pytest.mark.parametrize("confidence", [
+    None, 95, {}, {"text": 95}, {"text": 95, "summary": 90, "extra": 1},
+    {"text": True, "summary": 90}, {"text": "95%", "summary": 90},
+    {"text": 0.95, "summary": 90}, {"text": -1, "summary": 90},
+    {"text": 101, "summary": 90}, {"text": 90, "summary": float("nan")},
+])
+def test_invalid_confidence_is_never_exposed_as_a_percentage(model_answer, confidence):
+    with pytest.raises(VlmResponseError):
+        parse_analysis(json.dumps({**model_answer, "confidence": confidence}))
+
+
+@pytest.mark.parametrize("text,summary", [(0, 100), (100, 0), (None, None)])
+def test_confidence_boundaries_and_unavailable_estimates(model_answer, text, summary):
+    answer = {**model_answer, "confidence": {"text": text, "summary": summary}}
+    assert parse_analysis(json.dumps(answer))["confidence"] == answer["confidence"]
+
+
+def test_unreadable_text_cannot_have_a_transcription_confidence(model_answer):
+    answer = {**model_answer, "text_status": "unreadable", "extracted_text": "", "language": "none"}
+    with pytest.raises(VlmResponseError):
+        parse_analysis(json.dumps(answer))
+    answer["confidence"]["text"] = None
+    assert parse_analysis(json.dumps(answer))["confidence"]["text"] is None
+
+
 @pytest.mark.parametrize("update", [
     {"summary": ""}, {"summary": 123}, {"uncertainties": "none"}, {"uncertainties": [1]},
     {"text_status": "invented"}, {"text_status": "no_text"}, {"extracted_text": ""},
     {"extra": "not in the schema"},
+    {"language": "Spanish"}, {"language": ["en", "fr"]},
 ])
 def test_invalid_contract_is_rejected(model_answer, update):
     with pytest.raises(VlmResponseError):
@@ -68,6 +94,14 @@ def test_invalid_contract_is_rejected(model_answer, update):
 def test_invalid_json_is_rejected(content):
     with pytest.raises(VlmResponseError):
         parse_analysis(content)
+
+
+def test_language_is_required_and_none_for_symbol_only(model_answer):
+    missing = {k: v for k, v in model_answer.items() if k != "language"}
+    with pytest.raises(VlmResponseError):
+        parse_analysis(json.dumps(missing))
+    with pytest.raises(VlmResponseError):
+        parse_analysis(json.dumps({**model_answer, "extracted_text": "", "text_status": "no_text"}))
 
 
 def test_truncated_reply_is_not_success(model_server, model_answer):

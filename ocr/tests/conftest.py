@@ -24,7 +24,8 @@ def image_bytes():
 @pytest.fixture
 def model_answer():
     return {"extracted_text": "Livraison reportée\n16 h 15", "summary": "A delivery notice with a revised arrival time.",
-            "text_status": "readable", "uncertainties": []}
+            "text_status": "readable", "language": "fr", "uncertainties": [],
+            "confidence": {"text": 96, "summary": 91}}
 
 
 def completion(answer, *, finish_reason="stop"):

@@ -5,11 +5,12 @@ import time
 from pathlib import Path
 
 from .config import VlmConfig
-from .errors import OcrError
+from .errors import OcrError, VlmResponseError
+from .plain_text import plain_answer
 from .ingest import load_image
 from .vlm import analyze_with_vlm
 
-ANALYSIS_SCHEMA_VERSION = "signspeak-analysis-1.0"
+ANALYSIS_SCHEMA_VERSION = "signspeak-analysis-1.1"
 
 
 def analyze_image(
@@ -23,7 +24,8 @@ def analyze_image(
     started = time.perf_counter()
     result = {
         "schema_version": ANALYSIS_SCHEMA_VERSION,
-        "text": "", "summary": None, "text_status": "unknown",
+        "text": "", "summary": None, "text_status": "unknown", "language": "none",
+        "confidence": {"text": None, "summary": None},
         "uncertainties": [], "input": None, "errors": [],
         "validation": {"overall_status": "failed"},
     }
@@ -33,8 +35,12 @@ def analyze_image(
         result["input"] = loaded.metadata
         stage = "vlm"
         vision = analyze_with_vlm(loaded.working, config, include_debug=include_debug)
-        result.update(text=vision["extracted_text"], summary=vision["summary"],
-                      text_status=vision["text_status"], uncertainties=vision["uncertainties"])
+        summary = plain_answer(vision["summary"])
+        if not summary:
+            raise VlmResponseError("Model returned no readable image summary")
+        result.update(text=vision["extracted_text"], summary=summary,
+                      text_status=vision["text_status"], language=vision["language"],
+                      uncertainties=vision["uncertainties"], confidence=vision["confidence"])
         result["validation"]["overall_status"] = (
             "partial" if vision["uncertainties"] or vision["text_status"] == "unreadable" else "ok"
         )
