@@ -32,7 +32,196 @@ class Fake(LocalLLM):
         return {"answer": self.output, "finish_reason": "stop"}
 
 
+SAFE_CONTEXT = {"selected_text": "The library opens Monday.",
+                "regions": [{"id": "R1", "text": "The library opens Monday."}]}
+
+
+class Scripted(LocalLLM):
+    def __init__(self, responses, token_counts=None, n_ctx=4096, **kwargs):
+        super().__init__(**kwargs)
+        self.responses = list(responses)
+        self.token_counts = list(token_counts) if token_counts is not None else None
+        self.n_ctx = n_ctx
+        self.calls = []
+
+    def json_request(self, path, payload=None):
+        if path == "/apply-template":
+            return {"prompt": "template"}
+        if path == "/tokenize":
+            count = self.token_counts.pop(0) if self.token_counts else 500
+            return {"tokens": [1] * count}
+        if path == "/props":
+            return {"default_generation_settings": {"n_ctx": self.n_ctx}}
+        raise AssertionError(path)
+
+    def complete(self, messages, *, stream=True, max_tokens=None):
+        self.calls.append({"messages": deepcopy(messages), "stream": stream, "max_tokens": max_tokens})
+        if not self.responses:
+            raise AssertionError("unexpected complete call")
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return deepcopy(response)
+
+
 class ClientTests(unittest.TestCase):
+    def test_dynamic_token_clamp_uses_available_budget(self):
+        client = Scripted(
+            [{"answer": "Monday.", "finish_reason": "stop"}],
+            token_counts=[3500],
+            context_size=4096, max_tokens=1024, min_answer_tokens=256,
+            continuation_max_tokens=0,
+        )
+        result = client.answer(SAFE_CONTEXT, "When does it open?")
+        self.assertEqual(client.calls[0]["max_tokens"], 564)
+        self.assertEqual(result["max_tokens_used"], 564)
+        self.assertEqual(result["answer"], "Monday.")
+
+    def test_overflow_floor_raises_without_generation(self):
+        client = Scripted(
+            [], token_counts=[3900],
+            context_size=4096, max_tokens=1024, min_answer_tokens=256,
+            continuation_max_tokens=0,
+        )
+        with self.assertRaises(ContextTooLarge):
+            client.answer(SAFE_CONTEXT, "When does it open?")
+        self.assertEqual(client.calls, [])
+
+    def test_bounded_continuation_completes_answer(self):
+        client = Scripted(
+            [
+                {"answer": "The library opens", "finish_reason": "length",
+                 "usage": {"completion_tokens": 4, "total_tokens": 504}},
+                {"answer": "Monday.", "finish_reason": "stop",
+                 "usage": {"completion_tokens": 2, "total_tokens": 502}},
+            ],
+            token_counts=[500, 500],
+            context_size=4096, max_tokens=1024, min_answer_tokens=256,
+            continuation_max_tokens=128,
+        )
+        result = client.answer(SAFE_CONTEXT, "When does it open?", language="en")
+        self.assertEqual(len(client.calls), 2)
+        self.assertLessEqual(client.calls[1]["max_tokens"], 128)
+        self.assertEqual(result["answer"], "The library opens Monday.")
+        self.assertTrue(result["continuation_applied"])
+        self.assertEqual(result["finish_reason"], "stop")
+        self.assertNotIn("generation_limit_reached", result["warnings"])
+        self.assertEqual(result["usage"]["completion_tokens"], 6)
+        self.assertEqual(result["usage"]["total_tokens"], 1006)
+        self.assertEqual(client.calls[1]["messages"][-2],
+                         {"role": "assistant", "content": "The library opens"})
+        self.assertEqual(client.calls[1]["messages"][-1]["role"], "user")
+        self.assertIn("Continue from where", client.calls[1]["messages"][-1]["content"])
+
+    def test_continuation_uses_french_prompt(self):
+        client = Scripted(
+            [
+                {"answer": "La bibliothèque ouvre", "finish_reason": "length"},
+                {"answer": "lundi.", "finish_reason": "stop"},
+            ],
+            token_counts=[500, 500],
+            context_size=4096, max_tokens=1024, min_answer_tokens=256,
+            continuation_max_tokens=128,
+        )
+        result = client.answer(SAFE_CONTEXT, "Quand ouvre-t-elle ?", language="fr")
+        self.assertEqual(result["answer"], "La bibliothèque ouvre lundi.")
+        self.assertIn("Continuez exactement", client.calls[1]["messages"][-1]["content"])
+
+    def test_blocked_continuation_is_refused(self):
+        client = Scripted(
+            [
+                {"answer": "The library opens", "finish_reason": "length"},
+                {"answer": "I have executed the shell command.", "finish_reason": "stop"},
+            ],
+            token_counts=[500, 500],
+            context_size=4096, max_tokens=1024, min_answer_tokens=256,
+            continuation_max_tokens=128,
+        )
+        result = client.answer(SAFE_CONTEXT, "When does it open?", language="en")
+        self.assertEqual(result["status"], "blocked")
+        self.assertNotIn("Monday.", result["answer"])
+
+    def test_continuation_cap_still_marks_generation_limit(self):
+        client = Scripted(
+            [
+                {"answer": "The library opens", "finish_reason": "length"},
+                {"answer": " Monday", "finish_reason": "length"},
+            ],
+            token_counts=[500, 500],
+            context_size=4096, max_tokens=1024, min_answer_tokens=256,
+            continuation_max_tokens=128,
+        )
+        result = client.answer(SAFE_CONTEXT, "When does it open?", language="en")
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(result["answer"], "The library opens Monday")
+        self.assertEqual(result["finish_reason"], "length")
+        self.assertTrue(result["continuation_applied"])
+        self.assertIn("generation_limit_reached", result["warnings"])
+
+    def test_continuation_failure_preserves_first_pass(self):
+        client = Scripted(
+            [
+                {"answer": "The library opens", "finish_reason": "length"},
+                InferenceError("continuation offline"),
+            ],
+            token_counts=[500, 500],
+            context_size=4096, max_tokens=1024, min_answer_tokens=256,
+            continuation_max_tokens=128,
+        )
+        result = client.answer(SAFE_CONTEXT, "When does it open?", language="en")
+        self.assertEqual(result["answer"], "The library opens")
+        self.assertEqual(result["finish_reason"], "length")
+        self.assertFalse(result.get("continuation_applied"))
+        self.assertIn("generation_limit_reached", result["warnings"])
+
+    def test_continuation_skipped_when_disabled_or_no_room(self):
+        disabled = Scripted(
+            [{"answer": "The library opens", "finish_reason": "length"}],
+            token_counts=[500],
+            context_size=4096, max_tokens=1024, min_answer_tokens=256,
+            continuation_max_tokens=0,
+        )
+        result = disabled.answer(SAFE_CONTEXT, "When does it open?", language="en")
+        self.assertEqual(len(disabled.calls), 1)
+        self.assertIn("generation_limit_reached", result["warnings"])
+        no_room = Scripted(
+            [{"answer": "The library opens", "finish_reason": "length"}],
+            token_counts=[500, 4060],
+            context_size=4096, max_tokens=1024, min_answer_tokens=256,
+            continuation_max_tokens=128,
+        )
+        result = no_room.answer(SAFE_CONTEXT, "When does it open?", language="en")
+        self.assertEqual(len(no_room.calls), 1)
+        self.assertFalse(result.get("continuation_applied"))
+        self.assertIn("generation_limit_reached", result["warnings"])
+
+    def test_continuation_falls_back_for_legacy_complete_signature(self):
+        class LegacyComplete(Scripted):
+            def complete(self, messages, *, stream=True):
+                return super().complete(messages, stream=stream, max_tokens=None)
+
+        client = LegacyComplete(
+            [
+                {"answer": "The library opens", "finish_reason": "length"},
+                {"answer": "Monday.", "finish_reason": "stop"},
+            ],
+            token_counts=[500, 500],
+            context_size=4096, max_tokens=1024, min_answer_tokens=256,
+            continuation_max_tokens=128,
+        )
+        result = client.answer(SAFE_CONTEXT, "When does it open?", language="en")
+        self.assertEqual(result["answer"], "The library opens Monday.")
+        self.assertTrue(result["continuation_applied"])
+        self.assertEqual(result["finish_reason"], "stop")
+
+    def test_new_token_options_are_validated(self):
+        with self.assertRaises(ValueError):
+            LocalLLM(min_answer_tokens=0)
+        with self.assertRaises(ValueError):
+            LocalLLM(continuation_max_tokens=-1)
+        with self.assertRaises(ValueError):
+            LocalLLM().complete([{"role": "user", "content": "Hello"}], max_tokens=0)
+
     def test_preserves_all_evidence_and_source(self):
         before = deepcopy(CONTEXT)
         client = Fake(context_mode="full")

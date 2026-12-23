@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     document_timeout_seconds: float = Field(default=600.0, gt=0, allow_inf_nan=False)
     max_image_pixels: int = Field(default=40_000_000, gt=0)
     signspeak_llm_url: str = "http://127.0.0.1:8091"
+    signspeak_chat_max_tokens: int = Field(default=1024, gt=0)
+    signspeak_chat_timeout_seconds: float = Field(default=300.0, gt=0, allow_inf_nan=False)
+    signspeak_chat_continuation_tokens: int = Field(default=256, ge=0)
 
     # Runtime files: sqlite database and generated mp3s. Compose points these at /data.
     db_path: str = "data/app.db"

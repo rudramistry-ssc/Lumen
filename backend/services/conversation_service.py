@@ -25,8 +25,15 @@ def get_conversation() -> "VoiceConversation":
     from signspeak_speech import PiperSpeech
     from signspeak_voice import VoiceConversation
 
+    settings = get_settings()
     return VoiceConversation(
-        llm=LocalLLM(base_url=get_settings().signspeak_llm_url, context_size=8192),
+        llm=LocalLLM(
+            base_url=settings.signspeak_llm_url,
+            context_size=8192,
+            max_tokens=settings.signspeak_chat_max_tokens,
+            timeout=settings.signspeak_chat_timeout_seconds,
+            continuation_max_tokens=settings.signspeak_chat_continuation_tokens,
+        ),
         speech=PiperSpeech(),
     )
 
