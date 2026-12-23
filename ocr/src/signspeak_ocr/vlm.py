@@ -170,9 +170,12 @@ def encode_image(image: Image.Image, config: VlmConfig) -> tuple[str, list[int]]
     image = image.convert("RGB")
     buffer = io.BytesIO()
     # No source EXIF, filenames, or filesystem paths are sent with the image.
-    image.save(buffer, format="PNG")
+    # High-quality JPEG without chroma subsampling is ~4-5x smaller than PNG,
+    # which cut upload time through the SSH tunnel from ~7 s to ~2.5 s for a
+    # typical 1.5 MP photo; transcriptions were identical on the benchmark set.
+    image.save(buffer, format="JPEG", quality=95, subsampling=0)
     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
-    return "data:image/png;base64," + encoded, list(image.size)
+    return "data:image/jpeg;base64," + encoded, list(image.size)
 
 
 def parse_analysis(content: str) -> dict[str, Any]:
@@ -216,7 +219,8 @@ def parse_analysis(content: str) -> dict[str, Any]:
     return result
 
 
-def analyze_with_vlm(image: Image.Image, config: VlmConfig, *, include_debug: bool = False) -> dict:
+def analyze_with_vlm(image: Image.Image, config: VlmConfig, *, include_debug: bool = False,
+                     keep_image_url: bool = False) -> dict:
     config.validate()
     started = time.perf_counter()
     image_url, sent_size = encode_image(image, config)
@@ -266,4 +270,8 @@ def analyze_with_vlm(image: Image.Image, config: VlmConfig, *, include_debug: bo
     }
     if include_debug:
         result["raw_response"] = content
+    if keep_image_url:
+        # Lets a caller reuse the exact encoded image (e.g. for follow-up chat)
+        # instead of decoding and re-encoding the upload a second time.
+        result["image_url"] = image_url
     return result

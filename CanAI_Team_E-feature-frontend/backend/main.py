@@ -13,8 +13,6 @@ from starlette.concurrency import run_in_threadpool
 from signspeak_ocr import analyze_image
 from signspeak_ocr.errors import ConfigError, VlmConnectionError, VlmResponseError
 from signspeak_ocr.chat import answer_question
-from signspeak_ocr.ingest import load_image
-from signspeak_ocr.vlm import encode_image
 from config import get_settings
 from sessions import SessionStore
 from local_speech import speech_status, synthesize, transcribe, warm_speech
@@ -91,7 +89,8 @@ async def extract(image: UploadFile, session_id: UUID | None = Form(None)):
 async def process_image(data, session):
     try:
         config = get_settings().vlm_config()
-        result = await run_in_threadpool(analyze_image, data, vlm_config=config)
+        # Keep the image exactly as sent to the model, for follow-up chat.
+        result = await run_in_threadpool(analyze_image, data, vlm_config=config, keep_image_url=True)
     except (ConfigError, ValidationError):
         raise HTTPException(503, "The model connection is not configured correctly.") from None
     if result["validation"]["overall_status"] == "failed":
@@ -101,16 +100,12 @@ async def process_image(data, session):
         if "vlm_connection_failed" in codes:
             raise HTTPException(503, "Cannot reach the HPC model. Check your SSH tunnel, model server, URL and API key.")
         raise HTTPException(502, "The model could not process this image. Please try again.")
-    image_url = await run_in_threadpool(prepare_chat_image, data, config)
+    image_url = result.pop("image_url")
     sessions.finish_upload(session, image_url, result)
     return {"session_id": session.id, "text": result["text"], "summary": result["summary"],
             "language": result["language"],
             "summary_language": "fr" if config.summary_language.lower().startswith("fr") else "en",
             "confidence": {**result["confidence"], "method": "model_estimate"}}
-
-
-def prepare_chat_image(data, config):
-    return encode_image(load_image(data).working, config)[0]
 
 
 @app.post("/api/chat")

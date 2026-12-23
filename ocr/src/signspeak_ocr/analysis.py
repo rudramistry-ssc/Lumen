@@ -18,6 +18,7 @@ def analyze_image(
     *,
     vlm_config: VlmConfig | None = None,
     include_debug: bool = False,
+    keep_image_url: bool = False,
 ) -> dict:
     config = vlm_config or VlmConfig()
     config.validate()
@@ -34,7 +35,10 @@ def analyze_image(
         loaded = load_image(source)
         result["input"] = loaded.metadata
         stage = "vlm"
-        vision = analyze_with_vlm(loaded.working, config, include_debug=include_debug)
+        vision = analyze_with_vlm(loaded.working, config, include_debug=include_debug,
+                                  keep_image_url=keep_image_url)
+        if keep_image_url:
+            result["image_url"] = vision.pop("image_url")
         summary = plain_answer(vision["summary"])
         if not summary:
             raise VlmResponseError("Model returned no readable image summary")

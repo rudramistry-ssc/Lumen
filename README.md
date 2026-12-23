@@ -67,17 +67,26 @@ The app now warms the voice and both pronunciation paths during startup (before
 the server accepts requests). It prepares the complete reading as soon as
 image/chat text arrives. Read aloud speaks the extracted words and summary,
 skipping their interface headings, including after corrections in the textarea.
-The generated PCM clips are joined into one WAV before playback, so a title
-cannot start speaking and then wait for the next paragraph to generate.
+When every clip is already generated, the PCM clips are joined into one gapless
+WAV. Otherwise playback starts early, clip by clip, as soon as the measured
+local generation speed predicts each later clip will be ready before playback
+reaches it, so a title cannot start speaking and then wait for the next
+paragraph. On a slow CPU this means waiting a little longer up front; if an
+unexpected stall still occurs, the button shows “Preparing audio…” until it resumes.
 Completed recordings are cached only in browser memory (24 MiB / 16 recordings);
 temporary clips also have a 24 MiB cache. New session, edits, language changes
 and page close clear these caches. Clips sent for generation are at most 120 characters. Clicked
 speech takes priority over queued background messages; the welcome message is
 generated only if you select its speaker.
-If you click before the full recording is ready, there is one initial preparation
-wait. Generation never interrupts playback; instant replay is available once the
+If you click before the full recording is ready, you wait only until enough is
+buffered (often just the first sentence); instant replay is available once the
 complete recording is cached. Preparation time depends on document length and
-CPU load. The button shows
+CPU load. On Windows the server opts out of EcoQoS "efficiency mode", which
+otherwise slows generation by about 45% whenever its terminal is in the
+background. Laptop battery saver and low charge still throttle the CPU, so
+speech is fastest when plugged in. Chat answers are voiced per sentence and per
+quotation in the language the text is written in, so a French sign quoted in an
+English answer uses the French voice. The button shows
 “Preparing audio…” and Stop remains available. Overlapping speech requests wait
 for the local engine instead of being dropped as “busy.” Voice weights,
 pronunciation, speed and audio quality settings are unchanged.

@@ -25,10 +25,12 @@ def test_request_uses_configured_model_image_and_secret(model_server, model_answ
     assert request["body"]["temperature"] == 0
     assert request["body"]["response_format"]["json_schema"]["strict"] is True
     content = request["body"]["messages"][1]["content"]
-    encoded = content[1]["image_url"]["url"].split(",", 1)[1]
+    header, encoded = content[1]["image_url"]["url"].split(",", 1)
+    assert header == "data:image/jpeg;base64"
     with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
         assert image.size == (200, 100)
-        assert image.getpixel((0, 0)) == (255, 0, 0)
+        # Color is preserved (high-quality JPEG, no chroma subsampling).
+        assert all(abs(a - b) <= 3 for a, b in zip(image.getpixel((0, 0)), (255, 0, 0)))
     assert result["extracted_text"] == model_answer["extracted_text"]
     assert "test-secret" not in json.dumps(result)
     assert "test-secret" not in json.dumps(config.to_dict())

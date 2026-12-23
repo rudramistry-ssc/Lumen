@@ -30,7 +30,6 @@
   let chatController = null;
   let chatSequence = 0;
   let prepareSpeechTimer = null;
-  let speechPreparation = 0, sourcePreparing = false;
 
   function cancelExtraction() {
     extractSequence++;
@@ -281,15 +280,14 @@
   }
   function prepareSourceSpeech() {
     if (!state.ready || !Speech.prepare) return;
-    const sequence = ++speechPreparation;
-    sourcePreparing = true; updatePlayButton();
-    const finish = () => { if (sequence === speechPreparation) { sourcePreparing = false; updatePlayButton(); } };
-    Promise.resolve(Speech.prepare(state.text, sourceLanguage(), { languageRanges: sourceLanguageRanges() })).then(finish, finish);
+    // Warm the audio cache silently in the background; the UI only reports
+    // "Preparing audio…" once the user actually presses Read aloud.
+    Promise.resolve(Speech.prepare(state.text, sourceLanguage(), { languageRanges: sourceLanguageRanges() })).catch(() => {});
   }
   function updatePlayButton() {
     const srcPlaying = playing === "source";
     const paused = srcPlaying && Speech.paused;
-    const preparing = sourcePreparing || (srcPlaying && Speech.loading);
+    const preparing = srcPlaying && Speech.loading;
     $("play-label").textContent = preparing ? t("preparingSpeech") : !srcPlaying ? t("readAloud") : paused ? t("resume") : t("pause");
     $("play-btn").setAttribute("aria-busy", String(preparing));
     $("play-icon").setAttribute("d", srcPlaying && !paused ? "M7 5h4v14H7zM13 5h4v14h-4z" : "M8 5v14l11-7z");
@@ -406,10 +404,16 @@
     b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
     b.addEventListener("click", () => {
       if (playing === li) { stopAll(); return; }
-      speak(li.querySelector(".msg-body").textContent, li.dataset.uiText ? state.uiLang : li.dataset.lang || replyLang(), li);
+      speak(li.querySelector(".msg-body").textContent, messageVoice(li), li);
     });
     li.append(b);
-    if (prepare) Speech.prepare?.(li.querySelector(".msg-body").textContent, li.dataset.uiText ? state.uiLang : li.dataset.lang || state.uiLang);
+    if (prepare) Speech.prepare?.(li.querySelector(".msg-body").textContent, messageVoice(li));
+  }
+  // Interface strings are in the UI language. Answers are requested in it too,
+  // but can quote a French sign or be written in French, so detect each
+  // sentence and quotation and fall back to the requested language.
+  function messageVoice(li) {
+    return li.dataset.uiText ? state.uiLang : "auto:" + (li.dataset.lang || replyLang());
   }
   // Answers come back in the interface language, so an English speaker can
   // understand a French sign and the other way round.
@@ -452,7 +456,7 @@
       pending.querySelector(".msg-body").textContent = res.reply;
       pending.dataset.lang = res.language || replyLang();
       addSpeakButton(pending);
-      if ($("auto-read").checked) speak(res.reply, pending.dataset.lang, pending);
+      if ($("auto-read").checked) speak(res.reply, messageVoice(pending), pending);
     } catch (err) {
       if (sequence !== chatSequence || err.name === "AbortError") return;
       console.error(err);
@@ -515,7 +519,6 @@
   $("new-session").addEventListener("click", resetSession);
 
   function resetSession() {
-    speechPreparation++; sourcePreparing = false;
     const oldSession = state.sessionId;
     chatSequence++;
     chatController?.abort();

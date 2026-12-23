@@ -52,6 +52,7 @@ function speechPage(overrides = {}) {
     },
     URL: { createObjectURL: blob => { blobs.push(blob); return 'blob:local'; }, revokeObjectURL: url => revoked.push(url) },
     setTimeout: overrides.setTimeout || (() => 1), clearTimeout() {},
+    performance: overrides.performance,
   };
   context.window = context;
   vm.runInNewContext(script, context);
@@ -211,7 +212,7 @@ test('browser playback is unlocked synchronously before waiting for generated au
 test('timed-out preparation reports an error and clears the playing state', async () => {
   let expire, error;
   const ui = speechPage({
-    setTimeout: callback => { expire = callback; return 1; },
+    setTimeout: (callback, ms) => { if (ms === 120000) expire = callback; return 1; },
     synthesize: (text, lang, signal) => new Promise((resolve, reject) => {
       signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })));
     }),
@@ -356,4 +357,84 @@ test('malformed generated WAV is reported before any part of the document plays'
   assert.match(error.message, /invalid audio/);
   assert.equal(ui.voicePlays(), 0);
   assert.equal(ui.speech.speaking, false);
+});
+
+function timedEngine() {
+  const clock = { t: 0 }, jobs = [];
+  const ui = speechPage({ performance: { now: () => clock.t }, synthesize: text => new Promise(resolve => jobs.push({ text, resolve })) });
+  return { ui, jobs, finish: async (index, ms) => { clock.t += ms; jobs[index].resolve(wav()); await tick(); } };
+}
+const TWO_CLIPS = 'The building opens at nine thirty. Please use the entrance on the left.';
+
+test('a fast local voice starts reading after the first clip while the rest generates', async () => {
+  const { ui, jobs, finish } = timedEngine();
+  const states = [], boundaries = [];
+  let starts = 0;
+  ui.speech.speak(TWO_CLIPS, 'en', { onStart: () => starts++, onState: s => states.push(s), onBoundary: i => boundaries.push(i) });
+  await tick();
+  await finish(0, 100);
+  assert.equal(jobs.length, 2, 'The second clip is still generating');
+  assert.equal(ui.voicePlays(), 1, 'Playback starts without waiting for the whole document');
+  assert.equal(ui.speech.loading, false);
+  await finish(1, 100);
+  ui.audios[0].onended(); await tick();
+  assert.equal(ui.voicePlays(), 2);
+  assert.equal(starts, 1);
+  assert.equal(boundaries.at(-1), TWO_CLIPS.indexOf('Please use'));
+  ui.audios[0].onended(); await tick();
+  assert.equal(ui.speech.speaking, false);
+  assert.deepEqual(states, ['loading', 'playing']);
+});
+
+test('a slow local voice keeps waiting so a short heading never plays then stalls', async () => {
+  const { ui, jobs, finish } = timedEngine();
+  ui.speech.speak('Start here. ' + 'The next step is to walk to reception. '.repeat(10), 'en'); await tick();
+  await finish(0, 3000);
+  assert.equal(ui.voicePlays(), 0);
+  assert.equal(ui.speech.loading, true);
+  for (let i = 1; i < jobs.length; i++) await finish(i, 3000);
+  assert.equal(ui.voicePlays(), 1);
+  assert.equal(ui.blobs.length, 1, 'Fully generated before playback: one joined track');
+  ui.speech.stop();
+});
+
+test('an unexpected stall between clips shows loading and then continues', async () => {
+  const { ui, finish } = timedEngine();
+  const states = [];
+  ui.speech.speak(TWO_CLIPS, 'en', { onState: s => states.push(s) }); await tick();
+  await finish(0, 100);
+  ui.audios[0].onended(); await tick();
+  assert.equal(ui.speech.loading, true);
+  assert.deepEqual(states, ['loading', 'playing', 'loading']);
+  await finish(1, 5000);
+  assert.equal(ui.voicePlays(), 2);
+  assert.equal(ui.speech.loading, false);
+  assert.equal(states.at(-1), 'playing');
+  ui.speech.stop();
+});
+
+test('chat answers use the French voice for French sentences and quoted French sign text', async () => {
+  const ui = speechPage();
+  const quoted = 'The sign says « Veuillez utiliser la sortie de secours » so please use the side exit.';
+  ui.speech.speak(quoted, 'auto:en'); await tick();
+  const french = ui.calls.find(call => call.lang === 'fr');
+  assert(french, 'The quotation is spoken in French');
+  assert.match(french.text, /Veuillez utiliser la sortie de secours/);
+  assert(ui.calls.some(call => call.lang === 'en' && call.text.startsWith('The sign says')));
+  ui.speech.stop();
+
+  const ui2 = speechPage();
+  ui2.speech.speak('Cette affiche indique que la sortie est fermée le dimanche.', 'auto:en'); await tick();
+  assert.deepEqual(ui2.calls.map(call => call.lang), ['fr'], 'A French answer is not read with the English voice');
+  ui2.speech.stop();
+
+  const ui3 = speechPage();
+  ui3.speech.speak('The café is open from nine. Please use the entrance on the left.', 'auto:fr'); await tick();
+  assert(ui3.calls.every(call => call.lang === 'en'), 'An accent in an English sentence does not switch voice');
+  ui3.speech.stop();
+
+  const ui4 = speechPage();
+  ui4.speech.speak('OK.', 'auto:fr'); await tick();
+  assert.deepEqual(ui4.calls.map(call => call.lang), ['fr'], 'No signal falls back to the requested language');
+  ui4.speech.stop();
 });

@@ -325,18 +325,18 @@ test('editing a report recalculates spoken content offsets and still skips its h
   assert.equal(request.text.slice(ranges[1].start, ranges[1].end), 'An exit sign.');
 });
 
-test('Read aloud shows background preparation until the complete recording is ready', async () => {
-  let ready;
+test('background audio preparation stays hidden until Read aloud is pressed', async () => {
+  let ready, prepared = 0;
   const preparation = new Promise(resolve => ready = resolve);
   const ui = page(async () => ({ text: 'Sortie.', summary: 'An exit sign.', language: 'fr', summary_language: 'en' }), 'en', {
-    speech: { prepare() { return preparation; } },
+    speech: { prepare() { prepared++; return preparation; } },
   });
   ui.upload(photo); await tick();
-  assert.equal(ui.get('play-label').textContent, 'Preparing audio…');
-  assert.equal(ui.get('play-btn').attributes['aria-busy'], 'true');
+  assert.ok(prepared >= 1);
+  assert.equal(ui.get('play-label').textContent, 'Read aloud');
+  assert.notEqual(ui.get('play-btn').attributes['aria-busy'], 'true');
   ready(); await tick();
   assert.equal(ui.get('play-label').textContent, 'Read aloud');
-  assert.equal(ui.get('play-btn').attributes['aria-busy'], 'false');
 });
 
 test('confidence beside step 02 updates from the model response and clears on New session', async () => {

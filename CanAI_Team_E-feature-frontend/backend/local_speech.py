@@ -203,8 +203,38 @@ def synthesize(text: str, language: str) -> bytes:
         _tts_lock.release()
 
 
+def prefer_full_speed():
+    """Opt this server out of Windows 11 EcoQoS power throttling.
+
+    Windows marks processes whose window is not in the foreground (this server's
+    terminal while the user is in the browser) as "efficiency mode", moving them
+    to slow E-cores at low clocks. Measured on a hybrid Intel laptop, that made
+    local speech generation about 45% slower and very inconsistent.
+    """
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class PowerThrottlingState(ctypes.Structure):
+            _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG),
+                        ("StateMask", wintypes.ULONG)]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        # ProcessPowerThrottling = 4; control EXECUTION_SPEED (1) with state 0 = never throttle.
+        state = PowerThrottlingState(1, 1, 0)
+        if not kernel32.SetProcessInformation(kernel32.GetCurrentProcess(), 4, ctypes.byref(state), ctypes.sizeof(state)):
+            raise OSError(ctypes.get_last_error())
+    except Exception:
+        logging.getLogger(__name__).info("Could not disable Windows power throttling; speech may be slower in the background.")
+
+
 def warm_speech():
     """Load both pronunciation paths and warm inference before serving the UI."""
+    prefer_full_speed()
     if not speech_status()["tts"]:
         return
     try:
