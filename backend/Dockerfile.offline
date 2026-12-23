@@ -15,6 +15,7 @@ RUN curl --fail --location --retry 3 \
     && cmake -S /llama -B /llama/build -DCMAKE_BUILD_TYPE=Release \
         -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_CUDA=OFF \
         -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=ON \
+        -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
     && cmake --build /llama/build --target llama-server -j 2
 
 RUN curl --fail --location --retry 3 \
