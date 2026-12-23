@@ -28,11 +28,19 @@ function page(extract, language = 'en', options = {}) {
   const elements = new Map([...html.matchAll(/id="([^"]+)"/g)].map(match => [match[1], element()]));
   elements.get('reading-view').hidden = true;
   const stages = [element(), element(), element()];
+  const button = data => Object.assign(element(), { dataset: data });
+  const langButtons = ['en', 'fr'].map(uiLang => button({ uiLang }));
+  const chips = ['askSummary', 'askTodo'].map(ask => button({ ask }));
   const document = {
     documentElement: { lang: language, style: { setProperty() {} } },
     getElementById(id) { assert(elements.has(id), 'Missing element in original HTML: ' + id); return elements.get(id); },
     querySelectorAll(selector) {
       if (selector === '#extract-loading li') return stages;
+      if (selector === '[data-ui-lang]') return langButtons;
+      if (selector === '[data-ask]') return chips;
+      // Only nodes created by app.js carry a dataset here, not the static HTML.
+      if (selector === '[data-i18n]') return all.filter(node => node.dataset.i18n);
+      if (selector === '[data-i18n-aria]') return all.filter(node => node.dataset.i18nAria);
       if (selector.startsWith('.')) return all.filter(node => node.className.split(' ').includes(selector.slice(1)));
       return [];
     },
@@ -60,6 +68,11 @@ function page(extract, language = 'en', options = {}) {
     upload(file) { elements.get('file-input').handlers.change({ target: { files: [file], value: '' } }); },
     reset() { elements.get('new-session').handlers.click(); },
     send(text) { elements.get('chat-input').value = text; elements.get('chat-form').handlers.submit({ preventDefault() {} }); },
+    setLang(lang) { langButtons.find(node => node.dataset.uiLang === lang).handlers.click(); },
+    chip(key) { chips.find(node => node.dataset.ask === key).handlers.click(); },
+    type(id, value) { elements.get(id).value = value; elements.get(id).handlers.input({ target: elements.get(id) }); },
+    text: (lang, key) => context.I18N[lang][key],
+    lastMessage: () => elements.get('messages').children.at(-1),
   };
 }
 const photo = { name: 'photo.png', type: 'image/png', size: 128 };
@@ -415,4 +428,153 @@ test('zero overall confidence remains a numeric zero rather than becoming unavai
     confidence: { text: 95, summary: 0, method: 'model_estimate' } }));
   ui.upload(photo); await tick();
   assert.equal(ui.get('confidence').textContent, 'Confidence (est.): 0%');
+});
+
+// ---------- switching the interface language after text is on screen ----------
+const plain = value => JSON.parse(JSON.stringify(value));
+const notice = { text: 'Sortie', summary: 'An exit sign.', language: 'fr', summary_language: 'en',
+  confidence: { text: 90, summary: 80, method: 'model_estimate' } };
+const bodyOf = message => message.querySelector('.msg-body').textContent;
+const EN_REPORT = 'Extracted text:\nSortie\n\nSummary of the image:\nAn exit sign.';
+const FR_REPORT = "Texte extrait:\nSortie\n\nRésumé de l'image:\nAn exit sign.";
+
+test('an upload made in French is shown in English after switching back', async () => {
+  const ui = page(async () => notice);
+  ui.setLang('fr');
+  assert.equal(bodyOf(ui.lastMessage()), ui.text('fr', 'welcome'));
+  ui.upload(photo); await tick();
+  assert.equal(bodyOf(ui.lastMessage()), ui.text('fr', 'gotImage'));
+  assert.equal(ui.get('extracted-text').value, FR_REPORT);
+  ui.setLang('en');
+  assert.equal(bodyOf(ui.get('messages').children[0]), ui.text('en', 'welcome'));
+  assert.equal(bodyOf(ui.lastMessage()), ui.text('en', 'gotImage'));
+  assert.equal(ui.get('extracted-text').value, EN_REPORT);
+});
+
+test('EN -> FR -> EN restores the report, its confidence and the text sent to the model', async () => {
+  let sent;
+  const ui = page(async () => notice, 'en', { chat: async data => { sent = data; return { reply: 'Yes.', language: 'en' }; } });
+  ui.upload(photo); await tick();
+  ui.setLang('fr');
+  assert.equal(ui.get('extracted-text').value, FR_REPORT);
+  assert.equal(ui.get('confidence').textContent, 'Confiance (est.): 80%');
+  ui.setLang('en');
+  assert.equal(ui.get('extracted-text').value, EN_REPORT);
+  assert.equal(ui.get('confidence').textContent, 'Confidence (est.): 80%');
+  ui.send('Is this an exit?'); await tick();
+  assert.equal(sent.contextText, EN_REPORT, 'the model receives the text that is on screen');
+});
+
+test('the no-text placeholder follows the interface language', async () => {
+  const ui = page(async () => ({ text: '', summary: 'A symbol.', language: 'none' }), 'fr');
+  ui.upload(photo); await tick();
+  assert.match(ui.get('extracted-text').value, /\[Aucun texte extrait\]/);
+  ui.setLang('en');
+  assert.equal(ui.get('extracted-text').value, 'Extracted text:\n[No text extracted]\n\nSummary of the image:\nA symbol.');
+});
+
+test('user edits survive a language switch and an exact revert restores confidence', async () => {
+  const ui = page(async () => notice, 'fr');
+  ui.upload(photo); await tick();
+  ui.type('extracted-text', FR_REPORT.replace('Sortie', 'Sortie B'));
+  ui.setLang('en');
+  assert.equal(ui.get('extracted-text').value, EN_REPORT.replace('Sortie', 'Sortie B'));
+  assert.match(ui.get('confidence').textContent, /Edited/);
+  ui.type('extracted-text', EN_REPORT);
+  assert.equal(ui.get('confidence').textContent, 'Confidence (est.): 80%');
+  ui.type('extracted-text', 'Mes propres notes');
+  ui.setLang('fr'); ui.setLang('en');
+  assert.equal(ui.get('extracted-text').value, 'Mes propres notes', 'text without the headings is left alone');
+});
+
+test('read-aloud still skips the headings after a language switch', async () => {
+  let request, stopped = 0;
+  const ui = page(async () => notice, 'en', {
+    speech: { speak(text, language, options) { request = { text, ranges: options.languageRanges }; }, stop() { stopped++; } },
+  });
+  ui.upload(photo); await tick();
+  ui.setLang('fr');
+  ui.get('play-btn').handlers.click();
+  assert.deepEqual(plain(request.ranges).map(range => request.text.slice(range.start, range.end)), ['Sortie', 'An exit sign.']);
+  const before = stopped;
+  ui.setLang('en');
+  assert.equal(stopped, before + 1, 'highlighting must not continue over the old headings');
+  assert.equal(ui.get('play-label').textContent, 'Read aloud');
+});
+
+test('switching language while a photo is being read keeps the loading hint', async () => {
+  let resolve;
+  const ui = page(() => new Promise(done => { resolve = done; }), 'fr');
+  ui.upload(photo); await tick();
+  assert.equal(ui.get('extract-hint').textContent, ui.text('fr', 'reading'));
+  ui.setLang('en');
+  assert.equal(ui.get('extract-hint').textContent, ui.text('en', 'reading'), 'still loading, not the edit hint');
+  resolve(notice); await tick();
+  assert.equal(ui.get('extracted-text').value, EN_REPORT);
+  assert.equal(ui.get('extract-hint').textContent, ui.text('en', 'editHint'));
+});
+
+test('Thinking follows the language, but finished replies are never replaced', async () => {
+  let resolve;
+  const ui = page(async () => notice, 'fr', { chat: () => new Promise(done => { resolve = done; }) });
+  ui.upload(photo); await tick();
+  ui.send('Bonjour');
+  const reply = ui.lastMessage();
+  assert.equal(bodyOf(reply), ui.text('fr', 'thinking'));
+  ui.setLang('en');
+  assert.equal(bodyOf(reply), ui.text('en', 'thinking'));
+  resolve({ reply: 'Voici la sortie.', language: 'fr' }); await tick();
+  ui.setLang('fr'); ui.setLang('en');
+  assert.equal(bodyOf(reply), 'Voici la sortie.');
+  assert.equal(bodyOf(ui.get('messages').children.at(-2)), 'Bonjour', 'sent messages stay as written');
+});
+
+test('a reply keeps the language it was requested in if the interface changes meanwhile', async () => {
+  let resolve, sent;
+  const ui = page(async () => notice, 'fr', { chat: data => { sent = data; return new Promise(done => { resolve = done; }); } });
+  ui.upload(photo); await tick();
+  ui.send('Bonjour');
+  ui.setLang('en');
+  resolve({ reply: 'Oui.' }); await tick();
+  assert.equal(sent.language, 'fr');
+  assert.equal(ui.lastMessage().dataset.lang, 'fr');
+});
+
+test('a failed suggestion follows the language; typed drafts do not', async () => {
+  const ui = page(async () => notice, 'fr', { chat: async () => { throw new Error(''); } });
+  ui.upload(photo); await tick();
+  ui.chip('askSummary'); await tick();
+  assert.equal(bodyOf(ui.lastMessage()), ui.text('fr', 'errChat'));
+  assert.equal(ui.get('chat-input').value, ui.text('fr', 'askSummary'));
+  ui.setLang('en');
+  assert.equal(bodyOf(ui.lastMessage()), ui.text('en', 'errChat'));
+  assert.equal(ui.get('chat-input').value, ui.text('en', 'askSummary'));
+  ui.type('chat-input', 'Résume-le vite');
+  ui.setLang('fr'); ui.setLang('en');
+  assert.equal(ui.get('chat-input').value, 'Résume-le vite');
+  ui.send('Bonjour'); await tick();
+  ui.setLang('fr');
+  assert.equal(ui.get('chat-input').value, 'Bonjour');
+});
+
+test('speaker labels, upload errors and microphone notes follow the language', async () => {
+  const ui = page(async () => notice, 'fr', {
+    speech: { canListen: true, listen() { const stop = () => {}; stop.abort = () => {}; return stop; } },
+  });
+  const speaker = ui.lastMessage().querySelector('.msg-speak');
+  assert.equal(speaker.title, 'Écouter');
+  ui.upload({ name: 'notes.txt', type: 'text/plain', size: 1 });
+  ui.get('mic-btn').handlers.click();
+  assert.equal(ui.get('mic-note').textContent, ui.text('fr', 'uploadFirst'));
+  ui.setLang('en');
+  assert.equal(speaker.title, 'Listen');
+  assert.equal(speaker.attributes['aria-label'], 'Listen');
+  assert.equal(ui.get('extract-error').textContent, ui.text('en', 'errNotImage'));
+  assert.equal(ui.get('extract-error').hidden, false);
+  assert.equal(ui.get('mic-note').textContent, ui.text('en', 'uploadFirst'));
+  ui.upload(photo); await tick();
+  ui.get('mic-btn').handlers.click();
+  assert.equal(ui.get('mic-note').textContent, ui.text('en', 'listening'));
+  ui.setLang('fr');
+  assert.equal(ui.get('mic-note').textContent, ui.text('fr', 'listening'));
 });

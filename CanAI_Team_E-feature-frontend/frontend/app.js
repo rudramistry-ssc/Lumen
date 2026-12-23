@@ -51,6 +51,24 @@
   }
   const langName = (code) => (I18N[state.uiLang].langNames || {})[code] || code;
 
+  // Runtime UI strings: element -> () => text in the current UI language.
+  const localized = new Map();
+  function setText(el, render) { localized.set(el, render); el.textContent = render(); }
+  function setRaw(el, text) { localized.delete(el); el.textContent = text; }
+  function renderLocalized() {
+    for (const [el, render] of localized) {
+      if (el.isConnected === false) localized.delete(el);
+      else el.textContent = render();
+    }
+  }
+  // askKey marks a draft that came from a suggestion chip, not from the user.
+  function setDraft(text, askKey = "") {
+    const input = $("chat-input");
+    input.value = text;
+    if (askKey) input.dataset.askKey = askKey; else delete input.dataset.askKey;
+    autoGrow();
+  }
+
   function applyI18n() {
     document.documentElement.lang = state.uiLang;
     document.querySelectorAll("[data-i18n]").forEach((el) => (el.textContent = t(el.dataset.i18n)));
@@ -60,6 +78,10 @@
     });
     document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => (el.placeholder = t(el.dataset.i18nPlaceholder)));
     document.querySelectorAll("[data-ui-lang]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.uiLang === state.uiLang)));
+    renderLocalized();
+    const askKey = $("chat-input").dataset.askKey;
+    if (askKey) setDraft(t(askKey), askKey);
+    relabelReport();
     $("chat-input").placeholder = state.text ? t("chatPlaceholder") : t("chatPlaceholderEmpty");
     $("session-label").textContent = `· ${t("session")} ${state.sessionId.slice(0, 8)}`;
     updatePlayButton();
@@ -138,9 +160,9 @@
 
   async function handleFile(file) {
     showExtractError("");
-    if (state.file) return showExtractError(t("newImageSession"));
-    if (!file.type.startsWith("image/")) return showExtractError(t("errNotImage"));
-    if (file.size > cfg.MAX_IMAGE_MB * 1024 * 1024) return showExtractError(t("errTooBig", { mb: cfg.MAX_IMAGE_MB }));
+    if (state.file) return showExtractError(() => t("newImageSession"));
+    if (!file.type.startsWith("image/")) return showExtractError(() => t("errNotImage"));
+    if (file.size > cfg.MAX_IMAGE_MB * 1024 * 1024) return showExtractError(() => t("errTooBig", { mb: cfg.MAX_IMAGE_MB }));
 
     stopAll();
     cancelExtraction();
@@ -171,15 +193,8 @@
       if (requestId !== extractSequence) { API.closeSession(res.session_id).catch(() => {}); return; }
       await stopStages();
       if (requestId !== extractSequence) return;
-      const sourceLabel = `${t("reportText")}:\n`;
-      const sourceText = res.text || t("noTextExtracted");
-      const summaryLabel = `\n\n${t("reportSummary")}:\n`;
-      state.text = sourceLabel + sourceText + summaryLabel + res.summary;
-      state.report = {
-        text: state.text, sourceStart: sourceLabel.length, sourceEnd: sourceLabel.length + sourceText.length,
-        summaryStart: sourceLabel.length + sourceText.length + summaryLabel.length,
-        labelLanguage: state.uiLang, summaryLanguage: res.summary_language || "en",
-      };
+      state.report = buildReport(res.text, res.summary, res.summary_language || "en");
+      state.text = state.report.text;
       state.language = res.language || "none";
       state.ready = true;
       prepareSourceSpeech();
@@ -187,7 +202,7 @@
       $("lang-select").value = state.language;
       state.confidence = res.confidence?.method === "model_estimate" ? res.confidence : null;
       setExtractState("ready");
-      addMessage("assistant", t("gotImage"), { speakable: false }).dataset.uiText = "1";
+      addMessage("assistant", () => t("gotImage"), { speakable: false }).dataset.uiText = "1";
       warnIfNoVoice();
     } catch (err) {
       if (requestId !== extractSequence || err.name === "AbortError") return;
@@ -195,7 +210,7 @@
       state.file = null;
       stopStages(true);
       setExtractState("empty");
-      showExtractError(err.message || t("errExtract"));
+      showExtractError(err.message || (() => t("errExtract")));
     } finally {
       if (requestId === extractSequence) {
         extractController = null;
@@ -233,10 +248,14 @@
     $("stop-btn").disabled = s !== "ready";
     $("copy-btn").disabled = s !== "ready";
     $("suggestions").hidden = s !== "ready";
-    $("extract-hint").textContent = loading ? t("reading") : t("editHint");
+    setText($("extract-hint"), () => t(loading ? "reading" : "editHint"));
     renderConfidence();
   }
-  function showExtractError(msg) { $("extract-error").textContent = msg; $("extract-error").hidden = !msg; }
+  function showExtractError(msg) {
+    const el = $("extract-error");
+    if (typeof msg === "function") setText(el, msg); else setRaw(el, msg);
+    el.hidden = !msg;
+  }
 
   $("extracted-text").addEventListener("input", (e) => {
     state.text = e.target.value;
@@ -256,7 +275,44 @@
   $("lang-select").addEventListener("change", (e) => { state.language = e.target.value; stopAll(); Speech.clear?.(); prepareSourceSpeech(); warnIfNoVoice(); });
 
   function warnIfNoVoice() {
-    $("extract-hint").textContent = t("editHint");
+    setText($("extract-hint"), () => t("editHint"));
+  }
+
+  // ---------- report headings ----------
+  function buildReport(text, summary, summaryLanguage) {
+    const sourceLabel = `${t("reportText")}:\n`;
+    const sourceText = text || t("noTextExtracted");
+    const summaryLabel = `\n\n${t("reportSummary")}:\n`;
+    const sourceEnd = sourceLabel.length + sourceText.length;
+    return {
+      text: sourceLabel + sourceText + summaryLabel + summary,
+      sourceStart: sourceLabel.length, sourceEnd, summaryStart: sourceEnd + summaryLabel.length,
+      raw: { text, summary }, labelLanguage: state.uiLang, summaryLanguage,
+    };
+  }
+  // Swap only the headings; the reading, the summary and user edits are kept.
+  function relabelReport() {
+    const old = state.report;
+    if (!old || old.labelLanguage === state.uiLang) return;
+    const next = buildReport(old.raw.text, old.raw.summary, old.summaryLanguage);
+    let text = next.text;
+    if (state.text !== old.text) {
+      const prefix = old.text.slice(0, old.sourceStart);
+      const separator = old.text.slice(old.sourceEnd, old.summaryStart);
+      const index = state.text.lastIndexOf(separator);
+      if (!state.text.startsWith(prefix) || index < prefix.length) return; // user changed the headings
+      let source = state.text.slice(prefix.length, index);
+      if (!old.raw.text && source === old.text.slice(old.sourceStart, old.sourceEnd)) source = t("noTextExtracted");
+      text = next.text.slice(0, next.sourceStart) + source
+        + next.text.slice(next.sourceEnd, next.summaryStart) + state.text.slice(index + separator.length);
+    }
+    if (playing === "source") stopAll(); // highlight offsets belong to the old headings
+    const box = $("extracted-text"), scroll = box.scrollTop;
+    state.report = next;
+    state.text = box.value = text;
+    box.scrollTop = scroll;
+    clearTimeout(prepareSpeechTimer);
+    prepareSpeechTimer = setTimeout(prepareSourceSpeech, 300);
   }
 
   // ---------- read aloud ----------
@@ -362,12 +418,12 @@
       onStart: () => { playing = owner; refreshPlaying(); },
       onState: (status) => {
         const note = $("mic-note");
-        if (status === "loading") { note.dataset.speech = "loading"; note.textContent = t("preparingSpeech"); note.hidden = false; }
+        if (status === "loading") { note.dataset.speech = "loading"; setText(note, () => t("preparingSpeech")); note.hidden = false; }
         else if (note.dataset.speech === "loading") { note.dataset.speech = ""; note.hidden = true; }
         refreshPlaying();
       },
       onEnd: () => { if (playing === owner) { playing = null; refreshPlaying(); } },
-      onError: (error) => { $("mic-note").dataset.speech = "error"; $("mic-note").textContent = error.message || t("speechError"); $("mic-note").hidden = false; },
+      onError: (error) => { $("mic-note").dataset.speech = "error"; if (error.message) setRaw($("mic-note"), error.message); else setText($("mic-note"), () => t("speechError")); $("mic-note").hidden = false; },
     });
     playing = owner;
     refreshPlaying();
@@ -388,7 +444,7 @@
     who.textContent = t(who.dataset.i18n);
     const body = document.createElement("p");
     body.className = "msg-body";
-    body.textContent = text;
+    if (typeof text === "function") setText(body, text); else setRaw(body, text);
     li.append(who, body);
     if (role === "assistant" && speakable) addSpeakButton(li);
     $("messages").append(li);
@@ -399,6 +455,7 @@
     const b = document.createElement("button");
     b.type = "button";
     b.className = "msg-speak";
+    b.dataset.i18nAria = "listen";
     b.setAttribute("aria-label", t("listen"));
     b.title = t("listen");
     b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
@@ -420,41 +477,41 @@
   const replyLang = () => state.uiLang;
 
   document.querySelectorAll("[data-ask]").forEach((chip) =>
-    chip.addEventListener("click", () => { $("chat-input").value = t(chip.dataset.ask); send(); })
+    chip.addEventListener("click", () => { setDraft(t(chip.dataset.ask), chip.dataset.ask); send(); })
   );
 
   $("chat-form").addEventListener("submit", (e) => { e.preventDefault(); send(); });
   $("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
-  $("chat-input").addEventListener("input", autoGrow);
+  $("chat-input").addEventListener("input", () => { delete $("chat-input").dataset.askKey; autoGrow(); });
   function autoGrow() { const el = $("chat-input"); el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 160) + "px"; }
 
   async function send() {
     const input = $("chat-input");
     const message = input.value.trim();
     if (!message || state.busy || state.stopListening) return;
-    if (!state.ready) { $("mic-note").textContent = t("uploadFirst"); $("mic-note").hidden = false; return; }
+    if (!state.ready) { setText($("mic-note"), () => t("uploadFirst")); $("mic-note").hidden = false; return; }
     Speech.unlock?.();
     stopAll();
     const sequence = ++chatSequence;
     chatController = new AbortController();
-    input.value = "";
-    autoGrow();
+    const askKey = input.dataset.askKey, requestLang = replyLang();
+    setDraft("");
     addMessage("user", message);
     state.busy = true;
     $("send-btn").disabled = true;
     $("mic-btn").disabled = true;
-    const pending = addMessage("assistant", t("thinking"), { speakable: false, pending: true });
+    const pending = addMessage("assistant", () => t("thinking"), { speakable: false, pending: true });
     try {
       const res = await API.chat({
         sessionId: state.sessionId,
         message,
         contextText: state.text,
-        language: replyLang(),
+        language: requestLang,
       }, chatController.signal);
       if (sequence !== chatSequence) return;
       pending.classList.remove("is-pending");
-      pending.querySelector(".msg-body").textContent = res.reply;
-      pending.dataset.lang = res.language || replyLang();
+      setRaw(pending.querySelector(".msg-body"), res.reply);
+      pending.dataset.lang = res.language || requestLang;
       addSpeakButton(pending);
       if ($("auto-read").checked) speak(res.reply, messageVoice(pending), pending);
     } catch (err) {
@@ -462,8 +519,9 @@
       console.error(err);
       pending.classList.remove("is-pending");
       pending.classList.add("is-error");
-      pending.querySelector(".msg-body").textContent = err.message || t("errChat");
-      if (!input.value) input.value = message;
+      const body = pending.querySelector(".msg-body");
+      if (err.message) setRaw(body, err.message); else setText(body, () => t("errChat"));
+      if (!input.value) setDraft(askKey ? t(askKey) : message, askKey);
     } finally {
       if (sequence === chatSequence) {
         state.busy = false;
@@ -479,25 +537,25 @@
   $("mic-btn").addEventListener("click", () => {
     const note = $("mic-note");
     if (state.busy) return;
-    if (!state.ready) { note.textContent = t("uploadFirst"); note.hidden = false; return; }
+    if (!state.ready) { setText(note, () => t("uploadFirst")); note.hidden = false; return; }
     if (state.stopListening) { state.stopListening(); return; }
-    if (!Speech.canListen) { note.textContent = t("micUnsupported"); note.hidden = false; return; }
+    if (!Speech.canListen) { setText(note, () => t("micUnsupported")); note.hidden = false; return; }
     stopAll();
-    note.textContent = t("listening");
+    setText(note, () => t("listening"));
     note.hidden = false;
     $("mic-btn").classList.add("is-listening");
     $("send-btn").disabled = true;
     const session = state.sessionId;
     let failed = false;
     state.stopListening = Speech.listen(replyLang(), {
-      onResult: (text) => { if (session !== state.sessionId) return; state.stopListening = null; $("chat-input").value = text; autoGrow(); send(); },
+      onResult: (text) => { if (session !== state.sessionId) return; state.stopListening = null; setDraft(text); send(); },
       onState: (status) => {
         if (session !== state.sessionId) return;
-        note.textContent = t(status === "transcribing" ? "transcribing" : "listening");
+        setText(note, () => t(status === "transcribing" ? "transcribing" : "listening"));
         $("mic-btn").disabled = status === "transcribing";
         $("mic-btn").classList.toggle("is-listening", status === "recording");
       },
-      onError: (err) => { if (session !== state.sessionId) return; failed = true; note.textContent = err.code === "not-allowed" ? t("micDenied") : err.message || t("speechError"); },
+      onError: (err) => { if (session !== state.sessionId) return; failed = true; if (err.code !== "not-allowed" && err.message) setRaw(note, err.message); else setText(note, () => t(err.code === "not-allowed" ? "micDenied" : "speechError")); },
       onEnd: () => {
         if (session !== state.sessionId) return;
         state.stopListening = null;
@@ -536,8 +594,7 @@
     $("mic-btn").disabled = false;
     $("mic-btn").classList.remove("is-listening");
     $("mic-note").hidden = true;
-    $("chat-input").value = "";
-    autoGrow();
+    setDraft("");
     playing = null;
     $("preview").hidden = true;
     $("preview").removeAttribute("src");
@@ -549,11 +606,10 @@
     showExtractError("");
     setExtractState("empty");
     $("messages").innerHTML = "";
-    const w = addMessage("assistant", t("welcome"), { speakable: false });
+    const w = addMessage("assistant", () => t("welcome"), { speakable: false });
     // The static greeting must not occupy the voice engine while OCR arrives.
     addSpeakButton(w, false);
     w.dataset.uiText = "1";
-    w.querySelector(".msg-body").dataset.i18n = "welcome"; // re-translates with the UI
     applyI18n();
   }
 
