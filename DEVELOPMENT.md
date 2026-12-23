@@ -145,6 +145,9 @@ Read by `backend/config.py`, `backend/docker_runtime.py`, and the AI subpackages
 |---|---|---|
 | `IMAGE_PROCESSING_MODE` | `ocr_service` / `document` | Selects integrated Qwen+OCR pipeline (`document`) vs. legacy HTTP OCR service (`ocr_service`). |
 | `SIGNSPEAK_LLM_URL` | `http://127.0.0.1:8091` / `http://qwen:8091` | Base URL for `llama-server`. |
+| `SIGNSPEAK_CHAT_MAX_TOKENS` | `1024` | Target maximum output tokens per chat reply (clamped dynamically to remaining context). |
+| `SIGNSPEAK_CHAT_CONTINUATION_TOKENS` | `256` | Max tokens for one bounded finish-up call if a reply hits `finish_reason="length"` (`0` disables). |
+| `SIGNSPEAK_CHAT_TIMEOUT_SECONDS` | `300.0` | HTTP timeout for local chat completions. |
 | `SIGNSPEAK_LLM_MODEL` | `/models/qwen/Qwen3VL-2B-Instruct-Q4_K_M.gguf` | Path to GGUF weights. |
 | `SIGNSPEAK_LLM_PROJECTOR` | `/models/qwen/mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf` | Path to vision mmproj weights. |
 | `SIGNSPEAK_VOICE_DIR` | `/models/voices` | Directory for Piper ONNX voices. |
