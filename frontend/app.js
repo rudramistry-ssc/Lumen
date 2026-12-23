@@ -67,7 +67,6 @@
     $("chat-input").placeholder = state.text ? t("chatPlaceholder") : t("chatPlaceholderEmpty");
     $("session-label").textContent = `· ${t("session")} ${state.sessionId}`;
     updatePlayButton();
-    renderDocumentReview();
     renderStatus();
   }
 
@@ -138,7 +137,6 @@
     $("new-session").disabled = true;
     $("send-btn").disabled = true;
     $("mic-btn").disabled = true;
-    renderDocumentReview();
     state.file = file;
     const url = URL.createObjectURL(file);
     $("preview").src = url;
@@ -210,44 +208,17 @@
     $("stop-btn").disabled = s !== "ready";
     $("copy-btn").disabled = s !== "ready";
     $("suggestions").hidden = s !== "ready" || state.document?.status === "ocr_unreviewed_fallback";
-    const hintKey = loading ? "reading" : state.document ? "documentReadHint" : "editHint";
-    setText($("extract-hint"), () => t(hintKey));
+    const hideHint = !loading && !!state.document;
+    $("extract-hint").hidden = hideHint;
+    if (!hideHint) setText($("extract-hint"), () => t(loading ? "reading" : "editHint"));
+    if (s === "ready" && state.document?.status === "ocr_unreviewed_fallback") {
+      showExtractError(() => t("documentFallback"));
+    }
   }
   function showExtractError(msg) {
     const el = $("extract-error");
     if (typeof msg === "function") setText(el, msg); else setRaw(el, msg);
     el.hidden = !msg;
-  }
-
-  function renderDocumentReview() {
-    const doc = state.document;
-    $("document-review").hidden = !doc;
-    if (!doc) return;
-    $("document-status").textContent = t(doc.status === "ocr_unreviewed_fallback" ? "documentFallback" : "documentNeedsReview");
-    const warnings = $("document-warnings");
-    warnings.textContent = "";
-    for (const warning of doc.warnings || []) {
-      const li = document.createElement("li");
-      li.textContent = typeof warning === "string" ? warning : JSON.stringify(warning);
-      warnings.append(li);
-    }
-    const descriptions = $("document-descriptions");
-    descriptions.textContent = "";
-    for (const description of doc.visual_descriptions || []) {
-      const li = document.createElement("li");
-      li.textContent = description.text;
-      descriptions.append(li);
-    }
-    $("document-visuals").hidden = !(doc.visual_descriptions || []).length;
-    $("document-metadata").textContent = JSON.stringify({
-      session_id: doc.session_id, document_id: doc.document_id,
-      status: doc.status, selected_method: doc.selected_method,
-      printed_text_status: doc.printed_text_status,
-      sections: doc.sections, text_observations: doc.text_observations,
-      ocr_comparison: doc.ocr_comparison, guardrails: doc.guardrails,
-      cache_hit: doc.cache_hit, execution_this_call: doc.execution_this_call,
-      vision_error: doc.vision_error,
-    }, null, 2);
   }
 
   $("extracted-text").addEventListener("input", (e) => {
@@ -661,7 +632,6 @@
     $("send-btn").disabled = false;
     $("mic-btn").disabled = false;
     setDraft("");
-    renderDocumentReview();
     playing = null;
     $("preview").hidden = true;
     $("preview").removeAttribute("src");
