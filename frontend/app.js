@@ -34,6 +34,24 @@
   }
   const langName = (code) => (I18N[state.uiLang].langNames || {})[code] || code;
 
+  // Runtime UI strings: element -> () => text in the current UI language.
+  const localized = new Map();
+  function setText(el, render) { localized.set(el, render); el.textContent = render(); }
+  function setRaw(el, text) { localized.delete(el); el.textContent = text; }
+  function renderLocalized() {
+    for (const [el, render] of localized) {
+      if (el.isConnected === false) localized.delete(el);
+      else el.textContent = render();
+    }
+  }
+  // askKey marks a draft that came from a suggestion chip, not from the user.
+  function setDraft(text, askKey = "") {
+    const input = $("chat-input");
+    input.value = text;
+    if (askKey) input.dataset.askKey = askKey; else delete input.dataset.askKey;
+    autoGrow();
+  }
+
   function applyI18n() {
     document.documentElement.lang = state.uiLang;
     document.querySelectorAll("[data-i18n]").forEach((el) => (el.textContent = t(el.dataset.i18n)));
@@ -43,11 +61,13 @@
     });
     document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => (el.placeholder = t(el.dataset.i18nPlaceholder)));
     document.querySelectorAll("[data-ui-lang]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.uiLang === state.uiLang)));
+    renderLocalized();
+    const askKey = $("chat-input").dataset.askKey;
+    if (askKey) setDraft(t(askKey), askKey);
     $("chat-input").placeholder = state.text ? t("chatPlaceholder") : t("chatPlaceholderEmpty");
     $("session-label").textContent = `· ${t("session")} ${state.sessionId}`;
     updatePlayButton();
     renderDocumentReview();
-    if (state.document) $("extract-hint").textContent = t("documentReadHint");
     renderStatus();
   }
 
@@ -107,8 +127,8 @@
   async function handleFile(file) {
     if (state.extracting || state.busy || uploading || starting || recorder) return;
     showExtractError("");
-    if (!file.type.startsWith("image/")) return showExtractError(t("errNotImage"));
-    if (file.size > cfg.MAX_IMAGE_MB * 1024 * 1024) return showExtractError(t("errTooBig", { mb: cfg.MAX_IMAGE_MB }));
+    if (!file.type.startsWith("image/")) return showExtractError(() => t("errNotImage"));
+    if (file.size > cfg.MAX_IMAGE_MB * 1024 * 1024) return showExtractError(() => t("errTooBig", { mb: cfg.MAX_IMAGE_MB }));
 
     stopAll();
     state.extracting = true;
@@ -143,7 +163,7 @@
       $("lang-select").value = state.language;
       $("confidence").textContent = res.confidence != null ? `${Math.round(res.confidence * 100)}%` : "";
       setExtractState("ready");
-      addMessage("assistant", res.status ? t("documentReady") : t("gotText", { lang: langName(state.language) }), { speakable: false }).dataset.uiText = "1";
+      addMessage("assistant", res.status ? () => t("documentReady") : () => t("gotText", { lang: langName(res.language || "") }), { speakable: false }).dataset.uiText = "1";
       warnIfNoVoice();
     } catch (err) {
       console.error(err);
@@ -151,7 +171,7 @@
       setExtractState("empty");
       const errorKey = err.status === 503 && err.retryAfter ? "errAiBusy"
         : err.status >= 500 ? "errAiService" : "errExtract";
-      showExtractError(`${t(errorKey)} ${errorKey === "errAiBusy" ? "" : err.message || ""}`.trim());
+      showExtractError(() => `${t(errorKey)} ${errorKey === "errAiBusy" ? "" : err.message || ""}`.trim());
     } finally {
       state.extracting = false;
       $("new-session").disabled = false;
@@ -190,9 +210,14 @@
     $("stop-btn").disabled = s !== "ready";
     $("copy-btn").disabled = s !== "ready";
     $("suggestions").hidden = s !== "ready" || state.document?.status === "ocr_unreviewed_fallback";
-    $("extract-hint").textContent = loading ? t("reading") : t(state.document ? "documentReadHint" : "editHint");
+    const hintKey = loading ? "reading" : state.document ? "documentReadHint" : "editHint";
+    setText($("extract-hint"), () => t(hintKey));
   }
-  function showExtractError(msg) { $("extract-error").textContent = msg; $("extract-error").hidden = !msg; }
+  function showExtractError(msg) {
+    const el = $("extract-error");
+    if (typeof msg === "function") setText(el, msg); else setRaw(el, msg);
+    el.hidden = !msg;
+  }
 
   function renderDocumentReview() {
     const doc = state.document;
@@ -242,7 +267,7 @@
     if (state.document) return;
     const need = state.language === "mixed" ? ["en", "fr"] : [state.language];
     const missing = need.filter((l) => Speech.supported && speechSynthesis.getVoices().length && !Speech.hasLocalVoice(l));
-    if (missing.length) $("extract-hint").textContent = t("noVoice", { lang: missing.map(langName).join(" / ") });
+    if (missing.length) setText($("extract-hint"), () => t("noVoice", { lang: missing.map(langName).join(" / ") }));
   }
 
   // ---------- read aloud ----------
@@ -256,7 +281,7 @@
   mediaPlayer.addEventListener("play", updatePlayButton);
   mediaPlayer.addEventListener("error", () => {
     playbackEnded();
-    showExtractError(t("errPlayback"));
+    showExtractError(() => t("errPlayback"));
   });
   function updatePlayButton() {
     const srcPlaying = playing === "source";
@@ -271,7 +296,7 @@
       if (playing === "source") {
         if (mediaPlayer.paused) {
           try { await mediaPlayer.play(); }
-          catch (err) { showExtractError(`${t("errPlayback")} ${err.message}`); }
+          catch (err) { showExtractError(() => `${t("errPlayback")} ${err.message}`); }
         } else mediaPlayer.pause();
         return;
       }
@@ -290,7 +315,7 @@
         }
         if (generation === playbackGeneration) await playAudio(doc.audio_url, "source");
       } catch (err) {
-        if (generation === playbackGeneration) showExtractError(`${t("errPlayback")} ${err.message}`);
+        if (generation === playbackGeneration) showExtractError(() => `${t("errPlayback")} ${err.message}`);
       } finally {
         readingDocument = false;
         if (state.document === doc) $("play-btn").disabled = false;
@@ -374,7 +399,7 @@
     if (!text.trim()) return;
     const needed = lang === "mixed" ? ["en", "fr"] : [lang];
     if (needed.some((code) => !Speech.hasLocalVoice(code))) {
-      showExtractError(t("noVoice", { lang: needed.map(langName).join(" / ") }));
+      showExtractError(() => t("noVoice", { lang: needed.map(langName).join(" / ") }));
       return;
     }
     stopAll();
@@ -404,7 +429,7 @@
     who.textContent = t(who.dataset.i18n);
     const body = document.createElement("p");
     body.className = "msg-body";
-    body.textContent = text;
+    if (typeof text === "function") setText(body, text); else setRaw(body, text);
     li.append(who, body);
     if (role === "assistant" && speakable) addSpeakButton(li);
     $("messages").append(li);
@@ -415,6 +440,7 @@
     const b = document.createElement("button");
     b.type = "button";
     b.className = "msg-speak";
+    b.dataset.i18nAria = "listen";
     b.setAttribute("aria-label", t("listen"));
     b.title = t("listen");
     b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
@@ -422,7 +448,7 @@
       if (playing === li) return stopAll();
       if (li.dataset.audioUrl) {
         try { await playAudio(li.dataset.audioUrl, li); }
-        catch (err) { showExtractError(`${t("errPlayback")} ${err.message}`); }
+        catch (err) { showExtractError(() => `${t("errPlayback")} ${err.message}`); }
         return;
       }
       speak(li.querySelector(".msg-body").textContent, li.dataset.uiText ? state.uiLang : li.dataset.lang || replyLang(), li);
@@ -434,12 +460,12 @@
   const replyLang = () => state.uiLang;
 
   document.querySelectorAll("[data-ask]").forEach((chip) =>
-    chip.addEventListener("click", () => { $("chat-input").value = t(chip.dataset.ask); send(); })
+    chip.addEventListener("click", () => { setDraft(t(chip.dataset.ask), chip.dataset.ask); send(); })
   );
 
   $("chat-form").addEventListener("submit", (e) => { e.preventDefault(); send(); });
   $("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
-  $("chat-input").addEventListener("input", autoGrow);
+  $("chat-input").addEventListener("input", () => { delete $("chat-input").dataset.askKey; autoGrow(); });
   function autoGrow() { const el = $("chat-input"); el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 160) + "px"; }
 
   async function send() {
@@ -450,31 +476,32 @@
       showNote("documentFallback");
       return;
     }
-    input.value = "";
-    autoGrow();
+    const askKey = input.dataset.askKey, requestLang = replyLang();
+    setDraft("");
     addMessage("user", message);
     state.busy = true;
     $("new-session").disabled = true;
     $("send-btn").disabled = true;
-    const pending = addMessage("assistant", t("thinking"), { speakable: false, pending: true });
+    const pending = addMessage("assistant", () => t("thinking"), { speakable: false, pending: true });
     try {
       const res = await API.chat({
         sessionId: state.sessionId,
         message,
         contextText: state.text,
-        language: replyLang(),
+        language: requestLang,
         history: state.history,
       });
       const blocked = res.status === "blocked";
       if (!blocked) state.history.push({ role: "user", content: message }, { role: "assistant", content: res.reply });
       pending.classList.remove("is-pending");
-      pending.querySelector(".msg-body").textContent = res.reply;
-      pending.dataset.lang = res.language || replyLang();
+      setRaw(pending.querySelector(".msg-body"), res.reply);
+      pending.dataset.lang = res.language || requestLang;
       if (res.audio_url && !blocked) pending.dataset.audioUrl = res.audio_url;
       if (res.errors?.length) {
         const note = document.createElement("p");
         note.className = "hint";
-        note.textContent = t("answerTextOnly") + " " + res.errors.map((error) => error.message).join(" ");
+        const details = res.errors.map((error) => error.message).join(" ");
+        setText(note, () => `${t("answerTextOnly")} ${details}`);
         pending.append(note);
       }
       if (!blocked && (!state.document || res.audio_url)) addSpeakButton(pending);
@@ -482,7 +509,7 @@
       if ($("auto-read").checked && !blocked) {
         if (res.audio_url) {
           try { await playAudio(res.audio_url, pending); }
-          catch (err) { showExtractError(`${t("errPlayback")} ${err.message}`); }
+          catch (err) { showExtractError(() => `${t("errPlayback")} ${err.message}`); }
         } else if (!state.document) speak(res.reply, pending.dataset.lang, pending);
       }
     } catch (err) {
@@ -490,11 +517,10 @@
       pending.classList.remove("is-pending");
       pending.classList.add("is-error");
       const networkFailure = !err.status;
-      pending.querySelector(".msg-body").textContent = networkFailure
+      setText(pending.querySelector(".msg-body"), () => networkFailure
         ? t("errChatConnection")
-        : `${t("errChat")} ${err.message || ""}`;
-      if (!input.value.trim()) input.value = message;
-      autoGrow();
+        : `${t("errChat")} ${err.message || ""}`);
+      if (!input.value.trim()) setDraft(askKey ? t(askKey) : message, askKey);
     } finally {
       state.busy = false;
       $("new-session").disabled = false;
@@ -514,16 +540,16 @@
     $("mic-btn").setAttribute("aria-pressed", String(active));
   }
 
-  function showNote(key, vars) {
+  function showNote(key, suffix = "") {
     const note = $("mic-note");
-    note.textContent = t(key, vars);
+    setText(note, () => t(key) + suffix);
     note.hidden = false;
   }
 
   function hideNote() {
     const note = $("mic-note");
     note.hidden = true;
-    note.textContent = "";
+    setRaw(note, "");
   }
 
   // Relative media URLs need the API origin when the UI is served separately;
@@ -550,15 +576,12 @@
         showNote("micTranscribing");
         const res = await API.transcribe(state.sessionId, blob);
         if (res.status === "ready_for_review") {
-          $("chat-input").value = res.review_text;
-          autoGrow();
-          showNote("micReview");
+          setDraft(res.review_text);
           const warnings = res.transcription?.warnings || [];
-          if (warnings.length) $("mic-note").textContent += " " + warnings.join(" ");
+          showNote("micReview", warnings.length ? " " + warnings.join(" ") : "");
           $("chat-input").focus();
         } else {
-          showNote("micNoTranscript");
-          $("mic-note").textContent += ` (${res.status})`;
+          showNote("micNoTranscript", ` (${res.status})`);
         }
       } else {
         showNote("micUploading");
@@ -570,8 +593,7 @@
       }
     } catch (err) {
       console.error(err);
-      showNote("micUploadFailed");
-      $("mic-note").textContent += " " + (err.message || "");
+      showNote("micUploadFailed", " " + (err.message || ""));
     } finally {
       uploading = false;
       $("new-session").disabled = false;
@@ -638,7 +660,7 @@
     Object.assign(state, { sessionId: newId(), file: null, text: "", language: "en", history: [], document: null });
     $("send-btn").disabled = false;
     $("mic-btn").disabled = false;
-    $("chat-input").value = "";
+    setDraft("");
     renderDocumentReview();
     playing = null;
     $("preview").hidden = true;
@@ -652,9 +674,8 @@
     showExtractError("");
     setExtractState("empty");
     $("messages").innerHTML = "";
-    const w = addMessage("assistant", t("welcome"), { speakable: true });
+    const w = addMessage("assistant", () => t("welcome"), { speakable: true });
     w.dataset.uiText = "1";
-    w.querySelector(".msg-body").dataset.i18n = "welcome"; // re-translates with the UI
     applyI18n();
   }
 
