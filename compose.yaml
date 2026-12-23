@@ -23,6 +23,7 @@ services:
 
   qwen:
     image: signspeak-app:local
+    pull_policy: never
     command: ["python", "/app/backend/docker_runtime.py", "serve"]
     environment:
       <<: *model-environment
@@ -43,6 +44,7 @@ services:
 
   api:
     image: signspeak-app:local
+    pull_policy: never
     command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
     working_dir: /app/backend
     environment:
