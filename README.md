@@ -1,54 +1,119 @@
-# Lumen - CanAI Team E
+# Lumen
 
-Offline hackathon PoC: upload a sign or notice, display its Qwen3-VL
-transcription, hear it with Piper, and ask questions by typing or microphone.
-English and French are supported. Vision output and answers remain unverified;
-review important information against the original image.
+Lumen reads signs, posters, and notices from photos, speaks the text aloud, and answers follow-up questions in English or French. It was built by Team E for CanAI Garage 2026 as a local hackathon proof of concept.
 
-## Start the full app
+> **Note:** This is an experimental proof of concept. Vision transcripts and chat answers can contain errors, so always double-check important details (dates, addresses, phone numbers, warnings) against the original image.
 
-Install Docker with Docker Compose. From the repository root:
+## How it works
+
+1. **Upload a photo** (or pick one of the three built-in sample notices).
+2. **Read and verify the text.** Lumen runs OCR (Tesseract) and a vision-language model (`Qwen3-VL-2B` via `llama.cpp`) to pull out the text, detect English or French, and flag warnings or visual notes.
+3. **Listen.** Click **Read aloud** to generate spoken audio locally using Piper TTS in the matching language.
+4. **Ask follow-up questions.** Type a question or record your voice with the microphone. Voice recordings are transcribed locally with `whisper.cpp` into the question box so you can check and edit them before pressing **Send**. Follow-up answers use the saved reading and chat history without scanning the image again.
+
+```mermaid
+flowchart LR
+    User["Browser UI (EN / FR)"]
+
+    subgraph Docker["Docker Compose (localhost:8000)"]
+        API["FastAPI Backend (api:8000)"]
+        OCR["Tesseract OCR"]
+        Piper["Piper TTS (WAV audio)"]
+        Whisper["whisper.cpp + FFmpeg (STT)"]
+        Qwen["Qwen3-VL Server (qwen:8091)"]
+        Data[("appdata volume: SQLite, cache, audio")]
+        Models[("models volume: GGUF, voices, Whisper")]
+    end
+
+    User <-->|"HTTP / REST + Audio"| API
+    API -->|"Image upload"| OCR
+    API <-->|"Vision & follow-up Q&A"| Qwen
+    API -->|"Read aloud & reply audio"| Piper
+    API -->|"Mic recording"| Whisper
+    API <--> Data
+    Qwen -.->|"Reads weights"| Models
+    API -.->|"Reads voices & Whisper"| Models
+```
+
+For a deeper technical breakdown of the packages, API routes, container setup, and tests, see [DEVELOPMENT.md](DEVELOPMENT.md).
+
+## Running Lumen
+
+You need Docker with the Docker Compose plugin. From the repository root:
 
 ```bash
 docker compose up --build
 ```
 
-Open **http://localhost:8000** once `api` is healthy. API docs are at `/docs`.
-If port 8000 is occupied:
+Once the `api` container is healthy, open **http://localhost:8000** in your browser. Interactive API docs are available at **http://localhost:8000/docs**.
+
+If port `8000` is already in use, pick another port:
 
 ```bash
+# Linux / macOS / WSL (Bash)
 APP_PORT=8001 docker compose up --build
 ```
 
-The port override example is for Bash/WSL. In PowerShell, set
-`$env:APP_PORT = "8001"` before running Compose.
-
-**First setup needs internet:** the image builds Linux CPU runtimes and installs
-dependencies, then the `models` setup container downloads about 1.9 GB of pinned
-Qwen model/projector, Piper voices and Whisper model files. SHA256 and size are
-verified. Build/download time depends on CPU/network; leave setup running.
-Downloads are explicit setup work, never part of image or chat handlers.
-
-Subsequent launches reuse the built image and model volume, including offline:
-
-```bash
-docker compose up --pull never --no-build
+```powershell
+# Windows PowerShell
+$env:APP_PORT = "8001"
+docker compose up --build
 ```
 
-The setup container checks existing files without network calls. Missing files
-still need internet to provision; damaged files cause an explicit error instead
-of being silently accepted. Build caches are not an offline installation bundle:
-a fresh machine needs the container image and model volume as well as this repo.
+### First run vs. later runs
 
-CPU inference can take minutes per photo. Plan for **at least 8 GB RAM allocated
-to Docker (12 GB recommended)** and roughly **10 GB free disk** for builds,
-images and models. These are starting recommendations, not measured minimums.
-The native build defaults to two compiler jobs; inference defaults to four CPU
-threads (`AI_THREADS`). GPU setup is not required.
+- **First run requires internet access.** Docker builds `llama-server` and `whisper-cli`, installs Python dependencies, and runs the `models` setup container to download about **1.9 GB** of pinned model files (Qwen3-VL weights and projector, Piper English/French voices, and Whisper base). Every file is checked against its expected size and SHA-256 hash.
+- **Later runs work offline.** Once the image is built and the `models` volume is populated, you can start Lumen with no internet connection:
+
+  ```bash
+  docker compose up --pull never --no-build
+  ```
+
+  The `models` container verifies the files on disk without making network calls, then hands off to `qwen` and `api`.
+
+### Resource expectations
+
+This setup runs on CPU by default and needs no GPU drivers. Plan for:
+
+- **8 GB RAM** allocated to Docker (**12 GB recommended**).
+- **~10 GB free disk space** for the image, build layers, and downloaded models.
+- **Several minutes per photo** on CPU. You can tune CPU threads with `AI_THREADS` (defaults to `4`).
+
+## Trying it out
+
+1. Open **http://localhost:8000** and click **Open app**.
+2. Upload a clear, well-lit English or French photo, or click one of the three sample notices.
+3. Wait for reading to finish. A `needs_review` status means the reading succeeded and is ready for you to check. Warnings and visual descriptions appear separately from printed text.
+4. Click **Read aloud** to hear the text. Some browsers require a direct click before playing audio.
+5. Ask a question in the chat box, or use the microphone button: click to record, click again to stop, check the transcribed text in the input box, and press **Send**.
+6. To confirm offline behavior, disconnect from the network after the first setup and try uploading a sample or asking follow-up questions.
+
+A few things to keep in mind during demos:
+- Microphone access in the browser requires `http://localhost` (or HTTPS).
+- Chat answers follow the interface language (`EN` or `FR`), while **Read aloud** uses the document's detected language.
+- Only one heavy AI task (image reading, transcription, read-aloud, or chat) runs at a time. Sending a second request while one is still running returns HTTP `503` so you can retry once it finishes.
+- Reloading the browser tab starts a fresh UI session. Keep the tab open while showing a conversation.
+
+## Common commands
+
+```bash
+# Check container status
+docker compose ps -a
+
+# Watch logs across setup, model server, and API
+docker compose logs -f models qwen api
+
+# Stop containers (keeps downloaded models and app data)
+docker compose down
+```
+
+Avoid running `docker compose down -v` unless you want to delete the `models` and `appdata` volumes and re-download everything.
 
 ## Troubleshooting
 
-### Error: `CERTIFICATE_VERIFY_FAILED` when the `models` container starts
+### Running on the Government of Canada (GC) network (`CERTIFICATE_VERIFY_FAILED`)
+
+When building the image or downloading models on a GC network (or another corporate network that inspects HTTPS traffic), you may see an error like this when `models` starts or during `docker compose up --build`:
 
 ```text
 models-1  | ssl.SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED]
@@ -57,115 +122,73 @@ models-1  | urllib.error.URLError: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILE
 models-1 exited with code 1
 ```
 
-**Cause:** The network changes HTTPS traffic with its own root certificate
-(`GOC-GDC-ROOT-A`).
-To fix this, put the certificate in the image.
+**Why this happens:** The network intercepts outbound HTTPS connections using its own root certificate (for example `GOC-GDC-ROOT-A`). Containers start with standard Linux root certificates only, so Python, `pip`, and `curl` inside Docker reject the inspected connection until the network's root certificate is added to the container trust store. No GC certificate is committed to this repository; you export it locally from your machine and keep it out of Git (`certs/*.crt` is already listed in `.gitignore`).
 
-**Step 1.** Export the certificate. Open **Windows PowerShell** and run:
+**How to fix it:**
 
-```PowerShell
-$cert = Get-ChildItem Cert:\LocalMachine\Root |
-  Where-Object { $_.Subject -like "*GOC-GDC-ROOT-A*" }
+1. **Export the root certificate from Windows.** Open PowerShell and run:
 
-Export-Certificate -Cert $cert -FilePath "$env:USERPROFILE\GOC-GDC-ROOT-A.cer"
+   ```powershell
+   $cert = Get-ChildItem Cert:\LocalMachine\Root |
+     Where-Object { $_.Subject -like "*GOC-GDC-ROOT-A*" }
 
-certutil -encode "$env:USERPROFILE\GOC-GDC-ROOT-A.cer" "$env:USERPROFILE\GOC-GDC-ROOT-A.crt"
-```
+   Export-Certificate -Cert $cert -FilePath "$env:USERPROFILE\GOC-GDC-ROOT-A.cer"
+   certutil -encode "$env:USERPROFILE\GOC-GDC-ROOT-A.cer" "$env:USERPROFILE\GOC-GDC-ROOT-A.crt"
+   ```
 
-**Step 2.** Copy the certificate into the `certs` folder in the repository
-root. Open the **WSL** terminal in the repository root and run:
+   *(If your network uses a different root CA name, replace `GOC-GDC-ROOT-A` with that certificate's subject name.)*
 
-```bash
-mkdir -p certs
-cp /mnt/c/Users/<WindowsUsername>/GOC-GDC-ROOT-A.crt certs/
-```
+2. **Copy the `.crt` file into `certs/` at the repository root.** In WSL or Bash:
 
-Replace `<WindowsUsername>` with your Windows user name.
+   ```bash
+   mkdir -p certs
+   cp /mnt/c/Users/<WindowsUsername>/GOC-GDC-ROOT-A.crt certs/
+   ```
 
-**Step 3.** Edit `backend/Dockerfile.offline`. Find the three comment lines
-that start with `# [ROOT CA`. Add the lines below directly under each one.
+   Only copy the public root certificate (`.crt`), never private keys, and do not commit anything inside `certs/`.
 
-Under `# [ROOT CA 1/3]` and `# [ROOT CA 3/3]`, add:
+3. **Enable certificate trust in `backend/Dockerfile.offline`.** Open `backend/Dockerfile.offline` and locate the three `# [ROOT CA ...]` marker comments:
 
-```dockerfile
-COPY certs/*.crt /usr/local/share/ca-certificates/
-RUN update-ca-certificates
-```
+   - Under `# [ROOT CA 1/3]` and `# [ROOT CA 3/3]`, add:
 
-Under `# [ROOT CA 2/3]`, add:
+     ```dockerfile
+     COPY certs/*.crt /usr/local/share/ca-certificates/
+     RUN update-ca-certificates
+     ```
 
-```dockerfile
-ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
-    REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
-```
+   - Under `# [ROOT CA 2/3]`, add:
 
-**Step 4.** Build the image again without cache, then start the app:
+     ```dockerfile
+     ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+         REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+     ```
 
-```bash
-docker compose build --no-cache models
-docker compose up
-```
+4. **Rebuild the `models` image without cache and start the stack:**
 
-The `models` container now downloads the model files.
+   ```bash
+   docker compose build --no-cache models
+   docker compose up
+   ```
 
-## Try it live
+Once the container trusts the root CA, TLS verification stays enabled and the one-time model download succeeds.
 
-1. Open the app and upload one simple, well-lit English/French image or sample.
-2. Wait for interpretation. `needs_review` means the vision result is available,
-   not that processing failed. Warnings/descriptions appear separately.
-3. Press **Read aloud** for Piper audio; the browser may require a playback click.
-4. Type a question and a follow-up. Answers use the saved interpretation/history,
-   without rerunning OCR or vision.
-5. Allow microphone access, record, and stop. Review/correct the Whisper transcript
-   in the question box, then press **Send**. Transcription never auto-submits.
-6. Disconnect internet after setup and repeat reading/chat.
+### Port 8000 is already in use
 
-Microphone recording requires localhost or HTTPS. Generated answers use the
-English/French interface language; read-aloud follows the document's detected
-languages (not automatic translation). A failed Piper call preserves a text
-answer. A blocked question has no answer audio or successful history entry.
-Guardrails are lightweight and do not guarantee jailbreak resistance or accuracy.
+Start Compose with `APP_PORT=8001` (see [Running Lumen](#running-lumen)) and open `http://localhost:8001`.
 
-## What Docker starts
+### API returns `503` while testing
 
-```text
-Browser -> api:8000 (FastAPI + bundled frontend)
-             |-- Tesseract + DocumentProcessor (upload once)
-             |-- Piper (WAV speech)
-             |-- Whisper + FFmpeg (transcript review)
-             `-> qwen:8091 (persistent CPU vision/Q&A server)
+Because inference runs on CPU, the backend processes one AI job at a time. Wait for the current image upload, transcription, or chat response to finish, then try again.
 
-models setup -> models volume (pinned, verified artifacts)
-api          -> appdata volume (SQLite, documents/evidence, generated audio)
-```
+### Microphone recording fails
 
-Only the app is published, bound to localhost. Qwen is internal. API startup
-waits for model provisioning and Qwen health. One expensive operation is allowed
-at a time; a busy request returns `503` so it can be retried.
+Browsers only expose microphone APIs on `http://localhost`, `http://127.0.0.1`, or HTTPS origins. Make sure you opened the app at `http://localhost:8000` (not a LAN IP) and allowed microphone permissions for the site.
 
-```bash
-docker compose ps -a
-docker compose logs -f models qwen api
-docker compose down
-```
+## More documentation
 
-`down` retains volumes. **Do not use `down -v` unless you intend to delete models
-and saved application data.** The app stores uploaded images/evidence in its
-private document cache. Do not commit or publicly expose these files.
-
-The PoC has no authentication and is intended for local demos. Saved documents
-and history survive backend restarts, but browser page-reload session recovery is
-not wired yet: refreshing starts a new UI session. Keep the tab open for a demo.
-
-## Code and details
-
+- [Technical developer guide](DEVELOPMENT.md)
 - [Backend setup and endpoints](backend/README.md)
-- [Frontend and API contract](frontend/API_CONTRACT.md)
-- [AI provisioning/handoff](handoff/README.md)
+- [Frontend guide](frontend/README.md) and [API contract](frontend/API_CONTRACT.md)
 - [Document schema](llm/DOCUMENTS.md)
-- [Speech licenses/attribution](speech/LICENSES.md)
-
-The old OCR-only setup is preserved: `cd backend && docker compose up --build`.
-It does not run the full AI pipeline; use the repository-root Compose file for
-the integrated PoC. No cloud AI services or browser recognition are used by the
-integrated workflow, and the UI has no external font dependency.
+- [AI readiness and smoke checks](handoff/README.md)
+- [Speech voice licenses](speech/LICENSES.md)
